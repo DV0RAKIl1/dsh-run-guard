@@ -32,13 +32,18 @@ function createHarness(options = {}) {
   const listeners = new Map();
   const contextDefs = [];
   const persistenceCalls = []; // { sessionId, access }
+  let closeCalls = 0;
   let pauseTool = null;
 
   const ctx = {
     on(name, fn) {
       if (!listeners.has(name)) listeners.set(name, []);
-      listeners.get(name).push(fn);
-      return () => {};
+      const handlers = listeners.get(name);
+      handlers.push(fn);
+      return () => {
+        const index = handlers.indexOf(fn);
+        if (index >= 0) handlers.splice(index, 1);
+      };
     },
     systemPrompt: {
       context: (def) => contextDefs.push(def),
@@ -70,7 +75,7 @@ function createHarness(options = {}) {
           persistenceCalls.push({ sessionId, access });
           return {
             read: async () => ({ events: options.persistedEvents ?? [], eventState: 'owned' }),
-            close: async () => {},
+            close: async () => { closeCalls += 1; },
           };
         }),
     },
@@ -82,6 +87,9 @@ function createHarness(options = {}) {
     appended,
     contextDefs,
     persistenceCalls,
+    get closeCalls() {
+      return closeCalls;
+    },
     get pauseTool() {
       return pauseTool;
     },
@@ -267,6 +275,9 @@ test('插件注入的 user/message 不重置计数', async () => {
   // 自动继续新 turn:首条消息是插件注入(非 user source)→ 不重置计数
   h.emit(session, ev('turn/start', { turn: 61 }));
   h.emit(session, ev('user/message', { content: [{ type: 'text', text: '继续' }], source: { kind: 'run-guard', form: 'notice', summary: 'x' } }));
+  h.emit(session, ev('assistant/message', { turn: 61, step: 1, message: msg(['reasoning']) }));
+  h.emit(session, ev('turn/end', { turn: 61, reason: { kind: 'completed' } }));
+  await sleep(20);
   await completeThinkStopTurn(h, session, 62); // count=2 触发
   await completeThinkStopTurn(h, session, 63); // count=3 停止
   await completeThinkStopTurn(h, session, 64); // 停止
@@ -430,4 +441,102 @@ test('重启恢复走 sessionPersistence.open(id, "read") 并关闭句柄', asyn
   assert.deepEqual(h.persistenceCalls, [{ sessionId: 's1', access: 'read' }], '应以只读句柄打开会话');
   assert.equal(h.followups.length, 1);
   assert.ok(h.followups[0].text.includes('持久化任务2'));
+  assert.equal(h.closeCalls, 1, '持久化句柄应在读取后关闭');
+});
+
+test('空持久化日志成功恢复后只扫描一次', async () => {
+  const h = createHarness();
+  applyContinue(h.ctx, { enabled: true, maxAutoFollowups: 3 });
+  await completeThinkStopTurn(h, session, 181);
+  await completeThinkStopTurn(h, session, 182);
+  assert.equal(h.followups.length, 2, '空 todo 会话仍应按无 todo 规则继续');
+  assert.equal(h.persistenceCalls.length, 1, '成功读取空日志后不应每轮重复扫描');
+  assert.equal(h.closeCalls, 1, '空日志句柄也必须关闭');
+});
+
+
+test('已排队 followup 后调用 pause_work → 不触发 followup', async () => {
+  const h = createHarness();
+  applyContinue(h.ctx, { enabled: true, maxAutoFollowups: 3 });
+  h.emit(session, ev('todo/write', { todos: [{ content: '待暂停任务', status: 'pending' }] }));
+  h.emit(session, ev('turn/start', { turn: 190 }));
+  h.emit(session, ev('assistant/message', { turn: 190, step: 1, message: msg(['reasoning']) }));
+  h.emit(session, ev('turn/end', { turn: 190, reason: { kind: 'completed' } }));
+  await h.pauseTool.execute({}, { agent: { session } });
+  await sleep(20);
+  assert.equal(h.followups.length, 0, '排队后的 followup 也应被 pause_work 取消');
+});
+
+test('pause 取消排队的 todo followup 不消耗连续续跑额度', async () => {
+  const h = createHarness();
+  applyContinue(h.ctx, { enabled: true, maxAutoFollowups: 2 });
+  h.emit(session, ev('todo/write', { todos: [{ content: '额度测试', status: 'pending' }] }));
+  h.emit(session, ev('turn/start', { turn: 196 }));
+  h.emit(session, ev('assistant/message', { turn: 196, step: 1, message: msg(['reasoning']) }));
+  h.emit(session, ev('turn/end', { turn: 196, reason: { kind: 'completed' } }));
+  const result = await h.pauseTool.execute({}, { agent: { session } });
+  assert.deepEqual(result, { paused: true });
+  await sleep(20);
+  assert.equal(h.followups.length, 0, '暂停应取消排队的续跑');
+
+  await completeThinkStopTurn(h, session, 197);
+  assert.equal(h.followups.length, 1, '取消的续跑不应消耗下一次额度');
+});
+test('持久化恢复期间切换 turn 并暂停 → 旧 handler 不得 followup', async () => {
+  let resolveRead;
+  const readPromise = new Promise((resolve) => { resolveRead = resolve; });
+  const h = createHarness({
+    openImpl: async () => ({
+      read: async () => readPromise,
+      close: async () => {},
+    }),
+  });
+  applyContinue(h.ctx, { enabled: true, maxAutoFollowups: 3 });
+  h.emit(session, ev('turn/start', { turn: 191 }));
+  h.emit(session, ev('assistant/message', { turn: 191, step: 1, message: msg(['reasoning']) }));
+  h.emit(session, ev('turn/end', { turn: 191, reason: { kind: 'completed' } }));
+  await Promise.resolve();
+  await Promise.resolve();
+
+  h.emit(session, ev('turn/start', { turn: 192 }));
+  h.emit(session, ev('assistant/message', { turn: 192, step: 1, message: msg(['reasoning']) }));
+  await h.pauseTool.execute({}, { agent: { session } });
+  resolveRead({ events: [] });
+  await sleep(20);
+  assert.equal(h.followups.length, 0, '旧 turn 的异步恢复不得污染新 turn');
+});
+
+test('dispose 后已排队 followup 不得调用旧 agent', async () => {
+  const h = createHarness();
+  const dispose = applyContinue(h.ctx, { enabled: true, maxAutoFollowups: 3 });
+  h.emit(session, ev('todo/write', { todos: [{ content: '卸载任务', status: 'pending' }] }));
+  h.emit(session, ev('turn/start', { turn: 193 }));
+  h.emit(session, ev('assistant/message', { turn: 193, step: 1, message: msg(['reasoning']) }));
+  h.emit(session, ev('turn/end', { turn: 193, reason: { kind: 'completed' } }));
+  dispose();
+  await sleep(20);
+  assert.equal(h.followups.length, 0, '卸载应取消旧插件代的 followup');
+});
+
+test('同一 turn 重复 turn/end → 最多一个 followup', async () => {
+  const h = createHarness();
+  applyContinue(h.ctx, { enabled: true, maxAutoFollowups: 3 });
+  h.emit(session, ev('turn/start', { turn: 194 }));
+  h.emit(session, ev('assistant/message', { turn: 194, step: 1, message: msg(['reasoning']) }));
+  h.emit(session, ev('turn/end', { turn: 194, reason: { kind: 'completed' } }));
+  h.emit(session, ev('turn/end', { turn: 194, reason: { kind: 'completed' } }));
+  await sleep(20);
+  assert.equal(h.followups.length, 1, '同一 turn 只能调度一次 followup');
+});
+
+test('followup timer 执行前 live disable → 不触发', async () => {
+  const h = createHarness();
+  const config = { enabled: true, maxAutoFollowups: 3 };
+  applyContinue(h.ctx, config);
+  h.emit(session, ev('turn/start', { turn: 195 }));
+  h.emit(session, ev('assistant/message', { turn: 195, step: 1, message: msg(['reasoning']) }));
+  h.emit(session, ev('turn/end', { turn: 195, reason: { kind: 'completed' } }));
+  config.enabled = false;
+  await sleep(20);
+  assert.equal(h.followups.length, 0, '禁用配置应使已排队 followup 失效');
 });
