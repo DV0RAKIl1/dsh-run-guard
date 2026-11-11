@@ -2,7 +2,7 @@
 
 > DeepSeek Harness 插件 · **Agent 运行节奏守护** — 一体两面,让 LLM 在长任务中既不会「推理死循环停不下来」,也不会「想完就停不干活」。
 
-> **要求 dsh `0.2.1-rc.2`**（peerDependencies 由 dsh 在安装与启动时校验；不匹配会被拒绝加载或要求 exact-version 豁免）。
+> **要求 dsh `>=0.2.1-rc.2 <0.3.0-0`**（`@deepseek-ai/dsh-llm` 与 `@deepseek-ai/dsh-tools` 的 peerDependencies 已从精确版本放宽到兼容的 0.2.x；`@deepseek-ai/cordis` 与 `@deepseek-ai/schemastery` 仍按 package.json 约束）。
 
 [![GitHub stars](https://img.shields.io/github/stars/Dis2017/dsh-run-guard?style=flat-square)](https://github.com/Dis2017/dsh-run-guard)
 [![dsh-plugin](https://img.shields.io/badge/ecosystem-dsh--plugin-blue?style=flat-square)](https://github.com/topics/dsh-plugin)
@@ -69,7 +69,7 @@ turn/end (completed) ──► [continue] 有 todo → 注入状态续跑(计数
 ### 安装(GitHub 发布版,推荐)
 
 ```bash
-dsh plugin --profile web add "github:Dis2017/dsh-run-guard#v0.2.2"
+dsh plugin --profile web add "github:DV0RAKIl1/dsh-run-guard#v0.2.3"
 ```
 
 `dsh plugin add` 检测到包内 `dsh.bundle` 声明后自动挂载:追加进 profile 的 bundles 列表,插件行由 bundle patch 提供。
@@ -187,7 +187,7 @@ dsh-run-guard/
 │   ├── continue.js   # 油门 half:自动继续 + pause_work
 │   ├── client.js     # client half:Plugins 页面的 run-guard 配置卡片
 │   └── debug.js      # /tmp/dsh-run-guard.log 诊断日志
-├── test/             # 95 个测试(guard / stream / continue / index / recovery / settings / client / integration)
+├── test/             # 103 个测试(guard / stream / continue / index / recovery / settings / client / integration)
 └── cordis.patch.yml  # bundle patch(dsh plugin add 自动挂载)
 ```
 
@@ -195,9 +195,9 @@ dsh-run-guard/
 
 ```bash
 git commit -m "fix: ..."
-git push origin main
-git tag v0.2.2 && git push origin v0.2.2
-dsh plugin --profile web add "github:Dis2017/dsh-run-guard#v0.2.2"   # 或 remove + add 升级
+git push fork main
+git tag v0.2.3 && git push fork v0.2.3
+dsh plugin --profile web add "github:DV0RAKIl1/dsh-run-guard#v0.2.3"   # 或 remove + add 升级
 ```
 
 ### 依赖约定(重要)
