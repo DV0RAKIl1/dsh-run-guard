@@ -2,7 +2,7 @@
 
 > DeepSeek Harness 插件 · **Agent 运行节奏守护** — 一体两面,让 LLM 在长任务中既不会「推理死循环停不下来」,也不会「想完就停不干活」。
 
-> **要求 dsh `>=0.2.1-rc.2 <0.3.0-0`**（`@deepseek-ai/dsh-llm` 与 `@deepseek-ai/dsh-tools` 的 peerDependencies 已从精确版本放宽到兼容的 0.2.x；`@deepseek-ai/cordis` 与 `@deepseek-ai/schemastery` 仍按 package.json 约束）。
+> **要求 DSH 0.3.x**（当前 profile 使用 DSH 0.3.0-rc.2；`@deepseek-ai/dsh-llm`、`@deepseek-ai/dsh-tools`、Cordis 与 Schemastery 的兼容范围见 package.json）。0.2.x 版本不兼容。
 
 [![GitHub stars](https://img.shields.io/github/stars/Dis2017/dsh-run-guard?style=flat-square)](https://github.com/Dis2017/dsh-run-guard)
 [![dsh-plugin](https://img.shields.io/badge/ecosystem-dsh--plugin-blue?style=flat-square)](https://github.com/topics/dsh-plugin)
@@ -69,7 +69,7 @@ turn/end (completed) ──► [continue] 有 todo → 注入状态续跑(计数
 ### 安装(GitHub 发布版,推荐)
 
 ```bash
-dsh plugin --profile web add "github:DV0RAKIl1/dsh-run-guard#v0.2.3"
+dsh plugin --profile web add "github:DV0RAKIl1/dsh-run-guard#v0.3.0"
 ```
 
 `dsh plugin add` 检测到包内 `dsh.bundle` 声明后自动挂载:追加进 profile 的 bundles 列表,插件行由 bundle patch 提供。
@@ -81,7 +81,7 @@ dsh plugin --profile web add "github:DV0RAKIl1/dsh-run-guard#v0.2.3"
 3. 展开该 bundle 的 **run-guard** 行 → 打开它的配置页，编辑总开关 / Guard 死循环拦截 / Continue 自动继续；保存后 dsh 写回 profile patch 并重载插件，**无需重启进程**
 4. 正常使用:死循环会被 1~2 秒内中断并自动重试(页面可见);「想完就停」后会自动收到续跑提示
 
-> **0.2.1-rc.2 起配置入口变化**：插件不再自注册 settings 命名空间（`ctx.settings.register` 已删除），宿主也**不会**按 `Config` schema 自动生成配置页（官方 `dsh-settings` 文档：`autoGenerate` 目前没有已发布的客户端消费）。配置入口必须由插件自己提供 client 组件，注册到 Plugins 页面的 `plugins.row.config` slot，key 为 `<包名>#<patch 行 id>`（本插件：`dsh-run-guard#run-guard`）；没有注册者的行不显示任何配置控件。表单能力由宿主下发（`ctx.configForms.get('run-guard')`），不再需要插件自建 HTTP 路由。
+> **配置入口**：插件提供 client 组件，注册到 Plugins 页面的 `plugins.row.config` slot，key 为 `<包名>#<patch 行 id>`（本插件：`dsh-run-guard#run-guard`）。0.3 页面视图把 `{ state, mutate }` 作为 `props.form` 传给插槽组件；组件据此展示快照并提交 profile patch，不需要插件自建 HTTP 路由。
 >
 > 另外，**只有标记 `.volatile()` 的字段可写**（宿主按此判定哪些路径能 live 编辑），新增配置项时别忘了加这个标记；`test/settings.test.js` 有回归保护。
 
@@ -124,7 +124,7 @@ pnpm install
 pnpm test
 ```
 
-95 个单元/集成测试,覆盖:
+104 个单元/集成测试,覆盖:
 
 - **guard 检测器**:死循环触发、正常流不误报、硬闸、滑动窗口精确性、极端配置
 - **中断恢复**:guard/上游错误自动重试、超限停止、turn 隔离、白名单外与持久错误不干预
@@ -187,7 +187,7 @@ dsh-run-guard/
 │   ├── continue.js   # 油门 half:自动继续 + pause_work
 │   ├── client.js     # client half:Plugins 页面的 run-guard 配置卡片
 │   └── debug.js      # /tmp/dsh-run-guard.log 诊断日志
-├── test/             # 103 个测试(guard / stream / continue / index / recovery / settings / client / integration)
+├── test/             # 104 个测试(guard / stream / continue / index / recovery / settings / client / integration)
 └── cordis.patch.yml  # bundle patch(dsh plugin add 自动挂载)
 ```
 
@@ -195,17 +195,18 @@ dsh-run-guard/
 
 ```bash
 git commit -m "fix: ..."
-git push fork main
-git tag v0.2.3 && git push fork v0.2.3
-dsh plugin --profile web add "github:DV0RAKIl1/dsh-run-guard#v0.2.3"   # 或 remove + add 升级
+git push origin main
+git tag v0.3.0 && git push origin v0.3.0
+dsh plugin --profile web add "github:DV0RAKIl1/dsh-run-guard#v0.3.0"   # 已安装旧版时先 remove dsh-run-guard 再 add
 ```
 
 ### 依赖约定(重要)
 
 - `@deepseek-ai/*` → **peerDependencies**(宿主提供单例),绝不能放 `dependencies`
-- schema 必须用 `@deepseek-ai/schemastery`(宿主单例,`~3.18.5`),不要用裸 `schemastery`:后者 3.18.0 没有 `.volatile()`,字段不会进设置表单
+- schema 必须用 `@deepseek-ai/schemastery`(宿主单例,当前兼容范围 `~3.20.0`),不要用裸 `schemastery`
 - 测试用的 dsh 依赖 → `devDependencies`(镜像 peer 版本,不随安装)
-- client half 通过 `dsh.client.inject` 声明它依赖的 client 包(`@deepseek-ai/dsh-client-ui-settings` 提供 `configForms`，`@deepseek-ai/dsh-client-ui-plugin-manager` 声明 `plugins.row.config` slot)；client 侧不需要、也不应声明 `@deepseek-ai/dsh-*` 的 Host 包
+- client half 通过 `dsh.client.inject` 声明它依赖的 client 包；配置页注册 `plugins.row.config` slot，并使用宿主传入的 `props.form.state` 与 `props.form.mutate(operations, expectedRevision)` 保存配置
+- `dsh.client` 必须声明 React 19 兼容的 client 包；client 侧不需要、也不应声明 `@deepseek-ai/dsh-*` 的 Host 包
 
 违反此约定会导致上述 `prepare` 错误。
 

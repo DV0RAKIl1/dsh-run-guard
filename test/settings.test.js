@@ -1,13 +1,13 @@
 /**
- * 配置解析测试(适配 dsh 0.2.1-rc.2)。
+ * 配置解析测试(适配 dsh 0.3.0-rc.2)。
  *
  * 0.2 起插件不再自注册 settings 命名空间(`ctx.settings.register` 已删除):
  * 配置由 Cordis Loader 按插件导出的 `Config` schema 解析 profile patch 里的
- * 插件条目,设置界面由宿主按同一 schema 自动生成。这里覆盖:
+ * 插件条目,Plugins 页面的 client half 按同一 schema 提供配置表单。这里覆盖:
  *  - `readConfig`/`isVolatile` 的解包语义(Volatile 句柄 vs 普通值)
  *  - `resolveConfig` 对 volatile 配置与普通配置给出一致结果
  *  - `Config` schema 的每个用户可编辑叶子字段都标记了 `.volatile()`
- *    (漏标记的字段不会出现在设置界面里,这是回归保护)
+ *    (漏标记后字段不能通过宿主表单即时修改,这是回归保护)
  *  - `apply` 在 volatile 配置下照常按子开关挂载
  * @module dsh-run-guard/test/settings
  */

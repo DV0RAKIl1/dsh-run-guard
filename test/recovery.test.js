@@ -208,9 +208,16 @@ test('resolveConfig 默认 autoRetryErrors=[PI_AI_ERROR],可覆盖', () => {
 // 写出 retry=2 的新链,使会话日志被判定损坏 —— 以下用例锁住这个修复。
 
 /** 记录 llm/retry append 的 session。 */
-function sessionHarness() {
+function sessionHarness({ fail = false } = {}) {
   const appended = [];
-  const session = { id: 's1', append: (type, data) => appended.push({ type, data }) };
+  const session = {
+    id: 's1',
+    append: (events) => {
+      if (fail) throw new Error('append refused');
+      assert.ok(Array.isArray(events), 'DSH 0.3 append 应接收事件元组数组');
+      appended.push(...events.map(([type, data]) => ({ type, data })));
+    },
+  };
   return { appended, session };
 }
 
@@ -224,17 +231,24 @@ test('llm/retry 同一 step 链内:序号连续、retryId 固定', async () => {
 
   for (let i = 0; i < 3; i++) assert.deepEqual(await listener(payload(), next), { kind: 'retry' });
 
-  assert.equal(appended.length, 3);
-  assert.deepEqual(appended.map((a) => a.type), ['llm/retry', 'llm/retry', 'llm/retry']);
-  assert.deepEqual(appended.map((a) => a.data.retry), [1, 2, 3]);
-  assert.deepEqual(appended.map((a) => a.data.retryId), [
+  assert.equal(appended.length, 6);
+  assert.deepEqual(appended.map((a) => a.type), [
+    'llm/retry', 'llm/retry-started',
+    'llm/retry', 'llm/retry-started',
+    'llm/retry', 'llm/retry-started',
+  ]);
+  const retries = appended.filter((a) => a.type === 'llm/retry');
+  const started = appended.filter((a) => a.type === 'llm/retry-started');
+  assert.deepEqual(retries.map((a) => a.data.retry), [1, 2, 3]);
+  assert.deepEqual(retries.map((a) => a.data.retryId), [
     'run-guard:[1,7,"opencode","dsh-run-guard:auto-retry"]',
     'run-guard:[1,7,"opencode","dsh-run-guard:auto-retry"]',
     'run-guard:[1,7,"opencode","dsh-run-guard:auto-retry"]',
   ]);
-  assert.ok(appended.every((a) => a.data.turn === 1 && a.data.step === 7));
-  assert.ok(appended.every((a) => a.data.retry <= a.data.maxRetries), 'retry 不得超过 maxRetries');
-  assert.ok(appended.every((a) => a.data.mode === 'normal' && a.data.policyKey === 'dsh-run-guard:auto-retry'));
+  assert.ok(retries.every((a) => a.data.turn === 1 && a.data.step === 7));
+  assert.ok(retries.every((a) => a.data.retry <= a.data.maxRetries), 'retry 不得超过 maxRetries');
+  assert.ok(retries.every((a) => a.data.mode === 'normal' && a.data.policyKey === 'dsh-run-guard:auto-retry'));
+  assert.deepEqual(started.map((a) => [a.data.retryId, a.data.turn, a.data.step, a.data.retry]), retries.map((a) => [a.data.retryId, a.data.turn, a.data.step, a.data.retry]));
 });
 
 test('换 step 即新链:retry 从 1 重新开始(会话损坏的回归点)', async () => {
@@ -248,8 +262,9 @@ test('换 step 即新链:retry 从 1 重新开始(会话损坏的回归点)', as
   await listener(errorPayload({ agent: { id: 's1', session }, turn: 1, step: 34 }), next);
   await listener(errorPayload({ agent: { id: 's1', session }, turn: 1, step: 47 }), next);
 
-  assert.deepEqual(appended.map((a) => a.data.retry), [1, 1], '新 step 是一条新链,retry 必须从 1 开始');
-  assert.deepEqual(appended.map((a) => a.data.retryId), [
+  const retries = appended.filter((a) => a.type === 'llm/retry');
+  assert.deepEqual(retries.map((a) => a.data.retry), [1, 1], '新 step 是一条新链,retry 必须从 1 开始');
+  assert.deepEqual(retries.map((a) => a.data.retryId), [
     'run-guard:[1,34,"opencode","dsh-run-guard:auto-retry"]',
     'run-guard:[1,47,"opencode","dsh-run-guard:auto-retry"]',
   ], '不同链不得共用 retryId');
@@ -266,9 +281,10 @@ test('provider failover 开启独立 retry 链:不复用序号和 retryId', asyn
   await listener(errorPayload({ agent: { id: 's1', session }, turn: 1, step: 7, provider: 'openai' }), next);
   await listener(errorPayload({ agent: { id: 's1', session }, turn: 1, step: 7, provider: 'openai' }), next);
 
-  assert.deepEqual(appended.map((a) => a.data.provider), ['opencode', 'openai', 'openai']);
-  assert.deepEqual(appended.map((a) => a.data.retry), [1, 1, 2]);
-  assert.deepEqual(appended.map((a) => a.data.retryId), [
+  const retries = appended.filter((a) => a.type === 'llm/retry');
+  assert.deepEqual(retries.map((a) => a.data.provider), ['opencode', 'openai', 'openai']);
+  assert.deepEqual(retries.map((a) => a.data.retry), [1, 1, 2]);
+  assert.deepEqual(retries.map((a) => a.data.retryId), [
     'run-guard:[1,7,"opencode","dsh-run-guard:auto-retry"]',
     'run-guard:[1,7,"openai","dsh-run-guard:auto-retry"]',
     'run-guard:[1,7,"openai","dsh-run-guard:auto-retry"]',
@@ -285,7 +301,7 @@ test('超过 maxGuardRetries:不再写 llm/retry', async () => {
 
   assert.deepEqual(await listener(payload(), next), { kind: 'retry' });
   assert.equal(await listener(payload(), next), undefined, '超限后不再重试');
-  assert.equal(appended.length, 1, '超限的那次不应留下 llm/retry');
+  assert.equal(appended.filter((a) => a.type === 'llm/retry').length, 1, '超限的那次不应留下 llm/retry');
 });
 
 test('turn/end 清理链计数:新 turn 的同 step 重新从 1 开始', async () => {
@@ -301,8 +317,9 @@ test('turn/end 清理链计数:新 turn 的同 step 重新从 1 开始', async (
   emit(session, ev('turn/end', { turn: 1 }));
   await listener(errorPayload({ agent: { id: 's1', session }, turn: 2, step: 5 }), next);
 
-  assert.deepEqual(appended.map((a) => a.data.retry), [1, 2, 1]);
-  assert.deepEqual(appended.map((a) => a.data.retryId), [
+  const retries = appended.filter((a) => a.type === 'llm/retry');
+  assert.deepEqual(retries.map((a) => a.data.retry), [1, 2, 1]);
+  assert.deepEqual(retries.map((a) => a.data.retryId), [
     'run-guard:[1,5,"opencode","dsh-run-guard:auto-retry"]',
     'run-guard:[1,5,"opencode","dsh-run-guard:auto-retry"]',
     'run-guard:[2,5,"opencode","dsh-run-guard:auto-retry"]',
@@ -321,6 +338,21 @@ test('不同会话的链计数互相隔离', async () => {
   await listener(errorPayload({ agent: { id: 's2', session: b.session }, turn: 1, step: 9 }), next);
   await listener(errorPayload({ agent: { id: 's1', session: a.session }, turn: 1, step: 9 }), next);
 
-  assert.deepEqual(a.appended.map((x) => x.data.retry), [1, 2]);
-  assert.deepEqual(b.appended.map((x) => x.data.retry), [1]);
+  assert.deepEqual(a.appended.filter((x) => x.type === 'llm/retry').map((x) => x.data.retry), [1, 2]);
+  assert.deepEqual(b.appended.filter((x) => x.type === 'llm/retry').map((x) => x.data.retry), [1]);
+});
+
+test('append 失败时不返回 retry，也不消耗 turn/chain 计数', async () => {
+  const ctx = createCtx();
+  applyGuardRecovery(ctx, { maxGuardRetries: 2 });
+  const listener = ctx._listeners('agent/request-error')[0];
+  const failing = sessionHarness({ fail: true });
+  const succeeding = sessionHarness();
+  let nextCalled = 0;
+  const next = async () => { nextCalled++; return undefined; };
+
+  assert.equal(await listener(errorPayload({ agent: { id: 's1', session: failing.session } }), next), undefined);
+  assert.equal(nextCalled, 1, '无法提交重试事件时交给后续处理器');
+  assert.deepEqual(await listener(errorPayload({ agent: { id: 's1', session: succeeding.session } }), next), { kind: 'retry' });
+  assert.deepEqual(succeeding.appended.filter((a) => a.type === 'llm/retry').map((a) => a.data.retry), [1]);
 });

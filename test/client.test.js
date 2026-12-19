@@ -1,5 +1,5 @@
 /**
- * client half 测试：在 Node 里用 mock 的 module loader / primitives 求值
+ * client half 测试：在 Node 里用 mock 的 module loader 求值
  * client bundle，并用 react-dom/server 渲染配置卡片。
  *
  * 覆盖：
@@ -41,14 +41,8 @@ async function loadClientModule() {
   }
   assert.ok(clientRegistration !== undefined, 'client bundle 应调用 __ModuleLoader__.load');
   const registration = clientRegistration;
-  const primitives = {
-    SettingsForm: (props) => React.createElement('div', { 'data-settings-form': '' }, props.children),
-    SettingsValueField: (props) => React.createElement('label', null, props.label),
-    Switch: (props) => React.createElement('button', { 'data-switch': String(props.checked) }, props.label),
-  };
   const fakeRequire = (name) => {
     if (name === 'react') return React;
-    if (name === '@deepseek-ai/dsh-client-ui-primitives') return primitives;
     throw new Error(`unexpected require: ${name}`);
   };
   return { registration, module: registration.factory(fakeRequire) };
@@ -57,23 +51,8 @@ async function loadClientModule() {
 /** 挂载 client half 的 mock 客户端上下文。 */
 function mountClient(module, snapshot) {
   const registered = [];
-  const form = {
-    getSnapshot: () => snapshot,
-    subscribe: () => () => {},
-    mutate: async () => true,
-  };
+  const form = { state: snapshot, mutate: async () => true };
   const ctx = {
-    configForms: {
-      get: (ns) => {
-        assert.equal(ns, 'run-guard');
-        return form;
-      },
-      whileServed: (namespaces, register) => {
-        assert.deepEqual(namespaces, ['run-guard']);
-        register(new Set(namespaces));
-        return () => {};
-      },
-    },
     slots: {
       inject: (name, callback) => {
         assert.equal(name, 'plugins.row.config');
@@ -90,7 +69,7 @@ function mountClient(module, snapshot) {
   };
   module.apply(ctx);
   assert.equal(registered.length, 1, '应注册一个配置卡片');
-  return registered[0];
+  return { ...registered[0], form };
 }
 
 const READY_SNAPSHOT = {
@@ -121,7 +100,7 @@ test('client bundle 注册 id 与 apply/inject 形状', async () => {
   const { registration, module } = await loadClientModule();
   assert.equal(registration.id, 'dsh-run-guard');
   assert.equal(typeof module.apply, 'function');
-  assert.deepEqual(module.inject, ['slots', 'configForms']);
+  assert.deepEqual(module.inject, ['slots']);
 });
 
 test('注册到 plugins.row.config,key 为 <包名>#<行 id>', async () => {
@@ -142,16 +121,16 @@ test('字段表与 Host Config schema 的叶子字段一一对应', async () => 
 
 test('view=summary 渲染一行描述', async () => {
   const { module } = await loadClientModule();
-  const { component } = mountClient(module, READY_SNAPSHOT);
-  const html = renderToStaticMarkup(React.createElement(component, { view: 'summary' }));
+  const { component, form } = mountClient(module, READY_SNAPSHOT);
+  const html = renderToStaticMarkup(React.createElement(component, { view: 'summary', form }));
   assert.ok(html.includes('推理死循环拦截'), `应渲染描述,实际: ${html}`);
   assert.ok(!html.includes('data-settings-form'), 'summary 不渲染表单');
 });
 
 test('view=page 渲染全部字段与表单外壳', async () => {
   const { module } = await loadClientModule();
-  const { component } = mountClient(module, READY_SNAPSHOT);
-  const html = renderToStaticMarkup(React.createElement(component, { view: 'page' }));
+  const { component, form } = mountClient(module, READY_SNAPSHOT);
+  const html = renderToStaticMarkup(React.createElement(component, { view: 'page', form }));
   assert.ok(html.includes('data-settings-form'), '应渲染表单外壳');
   for (const field of module.__fields) {
     assert.ok(html.includes(field.label), `缺少字段标签: ${field.label}`);
@@ -162,25 +141,25 @@ test('view=page 渲染全部字段与表单外壳', async () => {
 
 test('布尔字段按 snapshot 值渲染开关状态', async () => {
   const { module } = await loadClientModule();
-  const { component } = mountClient(module, {
+  const { component, form } = mountClient(module, {
     ...READY_SNAPSHOT,
     value: { ...READY_SNAPSHOT.value, enabled: false, continue: { enabled: true, maxAutoFollowups: 3 } },
   });
-  const html = renderToStaticMarkup(React.createElement(component, { view: 'page' }));
+  const html = renderToStaticMarkup(React.createElement(component, { view: 'page', form }));
   assert.ok(html.includes('data-switch="false"'), '总开关应渲染为关闭');
   assert.ok(html.includes('data-switch="true"'), '自动继续应渲染为开启');
 });
 
 test('只读部署:表单仍渲染(外壳负责提示只读)', async () => {
   const { module } = await loadClientModule();
-  const { component } = mountClient(module, { ...READY_SNAPSHOT, writable: false });
-  const html = renderToStaticMarkup(React.createElement(component, { view: 'page' }));
+  const { component, form } = mountClient(module, { ...READY_SNAPSHOT, writable: false });
+  const html = renderToStaticMarkup(React.createElement(component, { view: 'page', form }));
   assert.ok(html.includes('data-settings-form'), '只读时仍应渲染表单(禁用态)');
 });
 
 test('命名空间不可用:仍渲染外壳,由外壳显示不可用提示', async () => {
   const { module } = await loadClientModule();
-  const { component } = mountClient(module, { ...READY_SNAPSHOT, status: 'unavailable', value: undefined });
-  const html = renderToStaticMarkup(React.createElement(component, { view: 'page' }));
+  const { component, form } = mountClient(module, { ...READY_SNAPSHOT, status: 'unavailable', value: undefined });
+  const html = renderToStaticMarkup(React.createElement(component, { view: 'page', form }));
   assert.ok(html.includes('data-settings-form'), '不可用时外壳仍在');
 });
